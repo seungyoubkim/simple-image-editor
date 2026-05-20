@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>1000x1000 정방형 이미지 에디터</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+    <style>
+        body {
+            font-family: 'Pretendard', -apple-system, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f5f6f8;
+            padding: 40px 20px;
+        }
+        
+        .toolbar {
+            background-color: #ffffff;
+            padding: 15px 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+            margin-bottom: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            max-width: 950px;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        input[type="text"] {
+            padding: 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            width: 200px;
+            font-size: 14px;
+        }
+
+        input[type="text"]:focus {
+            outline: none;
+            border-color: #3b82f6;
+        }
+
+        button, .file-upload-btn {
+            padding: 10px 14px;
+            cursor: pointer;
+            border: 1px solid #d1d5db;
+            background-color: #ffffff;
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: 500;
+            transition: background-color 0.2s;
+            white-space: nowrap;
+        }
+
+        button:hover, .file-upload-btn:hover {
+            background-color: #f3f4f6;
+        }
+
+        button:disabled {
+            background-color: #e5e7eb;
+            color: #9ca3af;
+            cursor: not-allowed;
+            border-color: #e5e7eb;
+        }
+
+        #resetBtn {
+            color: #dc2626;
+            border-color: #fca5a5;
+            background-color: #fef2f2;
+        }
+        #resetBtn:hover {
+            background-color: #fee2e2;
+        }
+
+        #deleteBtn {
+            color: #4b5563;
+        }
+
+        #downloadBtn {
+            background-color: #3b82f6;
+            color: white;
+            border-color: #3b82f6;
+        }
+        #downloadBtn:hover {
+            background-color: #2563eb;
+        }
+
+        input[type="file"] {
+            display: none;
+        }
+
+        .canvas-wrapper {
+            width: 500px;
+            height: 500px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+            background-color: #ffffff;
+            border: 1px solid #e5e7eb;
+        }
+
+        .canvas-container {
+            transform: scale(0.5);
+            transform-origin: top left;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="toolbar">
+        <label class="file-upload-btn">
+            PC 사진 추가 (복사/붙여넣기 가능)
+            <input type="file" id="imageLoader" accept="image/png, image/jpeg, image/jpg, image/webp" multiple />
+        </label>
+        
+        <div class="input-group">
+            <input type="text" id="imageUrl" placeholder="이미지 주소 붙여넣기..." />
+            <button id="loadUrlBtn">링크로 추가</button>
+        </div>
+
+        <button id="deleteBtn">선택 삭제</button>
+        <button id="centerBtn">중앙 정렬</button>
+        <button id="resetBtn">전체 초기화</button>
+        <button id="downloadBtn">1000x1000 다운로드</button>
+    </div>
+
+    <div class="canvas-wrapper">
+        <canvas id="editorCanvas" width="1000" height="1000"></canvas>
+    </div>
+
+    <script>
+        const canvas = new fabric.Canvas('editorCanvas', {
+            backgroundColor: '#ffffff',
+            preserveObjectStacking: true
+        });
+
+        // ----------------------------------------------------
+        // [추가] 작업 내역 (History) 및 상태 관리 변수
+        // ----------------------------------------------------
+        let canvasHistory = [];
+        let historyIndex = -1;
+        let isHistoryProcessing = false;
+        let isModified = false; // 변경사항 발생 여부 체크용
+
+        // 현재 상태를 히스토리에 저장하는 함수
+        function saveHistory() {
+            if (isHistoryProcessing) return;
+            
+            // Undo를 한 상태에서 새로운 작업을 하면, 그 이후의 미래 기록은 덮어쓰기 위해 삭제
+            if (historyIndex < canvasHistory.length - 1) {
+                canvasHistory = canvasHistory.slice(0, historyIndex + 1);
+            }
+            
+            canvasHistory.push(JSON.stringify(canvas.toJSON()));
+            historyIndex++;
+            isModified = true;
+        }
+
+        // Undo (실행 취소) 함수
+        function undo() {
+            if (historyIndex > 0) {
+                isHistoryProcessing = true; // 히스토리 되돌리는 중에는 새로운 히스토리 저장 금지
+                historyIndex--;
+                canvas.loadFromJSON(canvasHistory[historyIndex], function() {
+                    canvas.renderAll();
+                    isHistoryProcessing = false;
+                });
+            }
+        }
+
+        // 초기 빈 캔버스 상태 저장
+        saveHistory();
+        isModified = false; // 처음 접속 시에는 변경사항이 없는 것으로 간주
+
+        // 사용자가 마우스로 이동, 크기 조절 등을 했을 때 히스토리 저장
+        canvas.on('object:modified', saveHistory);
+
+
+        // ----------------------------------------------------
+        // 캔버스에 이미지를 세팅하는 공통 함수
+        // ----------------------------------------------------
+        function processAndAddImage(img) {
+            isHistoryProcessing = true; // 내부 로직 처리 중 자동 저장 방지
+
+            if (canvas.backgroundColor !== '#ffffff') {
+                canvas.backgroundColor = '#ffffff';
+            }
+
+            const maxDim = 1000;
+            let scale = 1;
+            
+            if (img.width > maxDim || img.height > maxDim) {
+                scale = maxDim / Math.max(img.width, img.height);
+            }
+
+            img.set({
+                scaleX: scale,
+                scaleY: scale,
+                originX: 'center',
+                originY: 'center',
+                cornerColor: '#3b82f6',
+                cornerStrokeColor: '#3b82f6',
+                borderColor: '#3b82f6',
+                cornerSize: 12,
+                transparentCorners: false,
+            });
+
+            canvas.add(img);
+            img.center();
+            img.setCoords();
+            canvas.setActiveObject(img);
+            canvas.renderAll();
+
+            isHistoryProcessing = false;
+            saveHistory(); // 추가가 완전히 끝난 최종 상태를 저장
+        }
+
+        // [기능 1] 파일 업로드 (다중 파일 처리)
+        document.getElementById('imageLoader').addEventListener('change', function(e) {
+            const files = e.target.files;
+            if (!files || files.length === 0) return;
+
+            Array.from(files).forEach(file => {
+                const reader = new FileReader();
+                reader.onload = function(f) {
+                    fabric.Image.fromURL(f.target.result, function(img) {
+                        processAndAddImage(img);
+                    });
+                };
+                reader.readAsDataURL(file);
+            });
+            
+            e.target.value = ''; 
+        });
+
+        // [기능 2] URL 링크로 가져오기
+        document.getElementById('loadUrlBtn').addEventListener('click', async function() {
+            const urlInput = document.getElementById('imageUrl').value.trim();
+            if (!urlInput) {
+                alert('이미지 링크를 입력해주세요.');
+                return;
+            }
+
+            const btn = document.getElementById('loadUrlBtn');
+            const originalText = btn.innerText;
+            btn.innerText = '추가 중...';
+            btn.disabled = true;
+
+            const encodedUrl = encodeURIComponent(urlInput);
+            
+            const proxies = [
+                `https://wsrv.nl/?url=${encodedUrl}`,                  
+                `https://api.allorigins.win/raw?url=${encodedUrl}`,    
+                `https://corsproxy.io/?${encodedUrl}`                  
+            ];
+
+            let finalBlob = null;
+
+            for (let i = 0; i < proxies.length; i++) {
+                try {
+                    const response = await fetch(proxies[i]);
+                    if (response.ok) {
+                        const blob = await response.blob();
+                        if (blob.type.startsWith('image/')) {
+                            finalBlob = blob;
+                            break; 
+                        }
+                    }
+                } catch (error) {
+                    console.log(`Plan ${String.fromCharCode(65 + i)} 실패`);
+                }
+            }
+
+            if (!finalBlob) {
+                alert('모든 우회 서버가 방화벽에 차단되었습니다.\n직접 다운로드하여 PC 사진 추가 기능을 이용해주세요.');
+                btn.innerText = originalText;
+                btn.disabled = false;
+                return;
+            }
+
+            try {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    fabric.Image.fromURL(e.target.result, function(img) {
+                        if (!img || img.width === 0 || img.height === 0) {
+                            alert('이미지 데이터가 손상되어 화면에 렌더링할 수 없습니다.');
+                            return;
+                        }
+                        processAndAddImage(img);
+                        document.getElementById('imageUrl').value = ''; 
+                    });
+                };
+                reader.readAsDataURL(finalBlob);
+            } catch (error) {
+                console.error(error);
+                alert('가져온 이미지를 캔버스에 변환하는 중 오류가 발생했습니다.');
+            } finally {
+                btn.innerText = originalText;
+                btn.disabled = false;
+            }
+        });
+
+        // [기능 3] 클립보드 복사/붙여넣기
+        window.addEventListener('paste', function(e) {
+            const items = (e.clipboardData || window.clipboardData).items;
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].type.indexOf('image') !== -1) {
+                    const file = items[i].getAsFile();
+                    if (!file) continue;
+
+                    const reader = new FileReader();
+                    reader.onload = function(f) {
+                        fabric.Image.fromURL(f.target.result, function(img) {
+                            processAndAddImage(img);
+                        });
+                    };
+                    reader.readAsDataURL(file);
+                    
+                    if (e.target.tagName !== 'INPUT') {
+                        e.preventDefault(); 
+                    }
+                }
+            }
+        });
+
+        // [기능 4] 선택 삭제 (버튼)
+        function deleteSelectedObjects() {
+            const activeObjects = canvas.getActiveObjects();
+            if (activeObjects.length > 0) {
+                isHistoryProcessing = true;
+                canvas.discardActiveObject();
+                activeObjects.forEach(function(object) {
+                    canvas.remove(object);
+                });
+                isHistoryProcessing = false;
+                saveHistory(); // 삭제 후 히스토리 기록
+            }
+        }
+        document.getElementById('deleteBtn').addEventListener('click', deleteSelectedObjects);
+
+        // [기능 5 & 6] 키보드 단축키 (되돌리기 Z & 삭제 Delete)
+        window.addEventListener('keydown', function(e) {
+            // URL 입력창 등에서 타자 치는 중에는 에디터 단축키 무시
+            if (e.target.tagName === 'INPUT') return;
+
+            // 실행 취소 (Ctrl+Z 또는 Cmd+Z)
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                undo();
+            }
+
+            // 삭제 (Delete 또는 Backspace)
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                e.preventDefault(); // 뒤로가기 동작 등 방지
+                deleteSelectedObjects();
+            }
+        });
+
+        // [기능 7] 전체 초기화
+        document.getElementById('resetBtn').addEventListener('click', function() {
+            if (confirm('캔버스를 모두 지우고 초기화하시겠습니까?')) {
+                isHistoryProcessing = true;
+                canvas.clear();
+                canvas.backgroundColor = '#ffffff';
+                canvas.renderAll();
+                isHistoryProcessing = false;
+                saveHistory();
+            }
+        });
+
+        // [기능 8] 중앙 정렬
+        document.getElementById('centerBtn').addEventListener('click', function() {
+            const activeObjects = canvas.getActiveObjects();
+            if (activeObjects.length > 0) {
+                isHistoryProcessing = true;
+                activeObjects.forEach(obj => {
+                    obj.center();
+                    obj.setCoords();
+                });
+                canvas.renderAll();
+                isHistoryProcessing = false;
+                saveHistory();
+            } else {
+                alert('정렬할 이미지를 클릭해 선택해주세요.');
+            }
+        });
+
+        // [기능 9] 다운로드
+        document.getElementById('downloadBtn').addEventListener('click', function() {
+            canvas.discardActiveObject();
+            canvas.renderAll();
+
+            const dataURL = canvas.toDataURL({
+                format: 'jpeg',
+                quality: 1, 
+                multiplier: 1 
+            });
+
+            const link = document.createElement('a');
+            link.download = `edited_image_${new Date().getTime()}.jpg`;
+            link.href = dataURL;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+
+            // 다운로드 완료 시, 작업물을 저장한 것으로 판단하여 경고창 안 뜨게 설정
+            isModified = false; 
+        });
+
+        // [기능 10] 페이지 이탈 방지 경고창
+        window.addEventListener('beforeunload', function(e) {
+            if (isModified) {
+                // 브라우저 표준에 따라 경고창을 띄우는 코드
+                e.preventDefault();
+                e.returnValue = ''; 
+            }
+        });
+    </script>
+</body>
+</html>
